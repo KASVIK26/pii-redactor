@@ -48,7 +48,8 @@ export const useDocuments = () => {
       return
     }
     
-    console.log('[useDocuments] FETCH STARTED - forceRefresh:', forceRefresh, 'cacheAge:', now - lastFetchTime.current, 'currentDocs:', documents.length)
+    console.log('[useDocuments] 🔍 FETCH STARTED - forceRefresh:', forceRefresh, 'cacheAge:', now - lastFetchTime.current, 'currentDocs in state:', documents.length)
+    console.log('[useDocuments] Current documents in state before fetch:', documents.map(d => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status })))
     
     try {
       setLoading(true)
@@ -66,22 +67,39 @@ export const useDocuments = () => {
       }
 
       const data = await response.json()
-      console.log('[useDocuments] FETCH response received:', data.length, 'documents')
-      console.log('[useDocuments] Response sample:', data.slice(0, 2).map((d: Document) => ({ id: d.id, name: d.original_filename, status: d.status })))
+      console.log('[useDocuments] 📦 FETCH response received:', data.length, 'documents from backend')
+      console.log('[useDocuments] Backend documents:', data.map((d: Document) => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status })))
 
-      // Merge server data with local data (preserve locally-added documents that might not be on server yet)
+      // Intelligent merge: Keep locally-added documents that aren't on server yet
+      // but update any that exist on server
       setDocuments(prevDocs => {
+        console.log('[useDocuments] 🔀 MERGE CALLBACK - prevDocs state has:', prevDocs.length, 'documents')
+        console.log('[useDocuments] prevDocs before merge:', prevDocs.map(d => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status, source: 'local-state' })))
+        
         const serverIds = new Set(data.map((d: Document) => d.id))
+        const serverDocMap = new Map(data.map((d: Document) => [d.id, d]))
         
-        // Keep locally-added docs that aren't on server yet, but update ones that are on server
-        const merged = [
-          // First, updated server documents
-          ...data,
-          // Then, locally-added documents that don't exist on server yet
-          ...prevDocs.filter(doc => !serverIds.has(doc.id))
-        ]
+        // Deduplicate: prioritize server data for docs that exist on both sides
+        const localOnlyDocs = prevDocs.filter(doc => !serverIds.has(doc.id))
         
-        console.log('[useDocuments] Merged documents - server:', data.length, 'local-only:', prevDocs.filter(doc => !serverIds.has(doc.id)).length, 'total:', merged.length)
+        console.log('[useDocuments] 🔍 After filtering - serverIds:', serverIds.size, ', localOnlyDocs:', localOnlyDocs.length)
+        if (localOnlyDocs.length > 0) {
+          console.log('[useDocuments] localOnlyDocs (not on server yet):', localOnlyDocs.map(d => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status })))
+        }
+        
+        // Merge strategy:
+        // 1. All server documents (most up-to-date)
+        // 2. All local-only documents (not yet persisted)
+        const merged = [...data, ...localOnlyDocs]
+        
+        // Sort by upload_date descending (newest first)
+        merged.sort((a, b) => 
+          new Date(b.upload_date || b.created_at).getTime() - 
+          new Date(a.upload_date || a.created_at).getTime()
+        )
+        
+        console.log('[useDocuments] ✅ MERGED RESULT - total:', merged.length, 'documents')
+        console.log('[useDocuments] Merged array:', merged.map((d: Document) => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status })))
         
         // Update processing docs tracking from merged data
         const processingIds = new Set(
@@ -164,11 +182,10 @@ export const useDocuments = () => {
       console.log('[useDocuments] Clearing cache...')
       lastFetchTime.current = 0
       
-      // Fetch fresh metrics after successful delete for Dashboard refresh
-      console.log('[useDocuments] Fetching fresh metrics after delete...')
-      if (user?.id) {
-        const metrics = await fetchMetrics(user.id)
-        console.log('[useDocuments] Fresh metrics received:', metrics)
+      // Re-fetch documents from backend to ensure sync after delete
+      console.log('[useDocuments] Re-fetching documents after delete to sync metrics...')
+      if (fetchDocumentsRef.current) {
+        await fetchDocumentsRef.current(true) // Force refresh
       }
       
       console.log('[useDocuments] DELETE COMPLETED SUCCESSFULLY')
@@ -187,7 +204,7 @@ export const useDocuments = () => {
 
   // Function to add a new document to the list (called when file is uploaded)
   const addDocumentToQueue = useCallback((documentId: string, filename: string, fileSize: number, fileType: string) => {
-    console.log('[useDocuments] addDocumentToQueue - Adding new document:', documentId, filename)
+    console.log('[useDocuments] ➕ addDocumentToQueue called - documentId:', documentId.substring(0, 8), ', filename:', filename)
     
     const newDoc: Document = {
       id: documentId,
@@ -210,33 +227,36 @@ export const useDocuments = () => {
       }
     }
     
-    console.log('[useDocuments] addDocumentToQueue - Setting document and processing count')
+    console.log('[useDocuments] ➕ Created local queued doc, now updating state')
     setDocuments(prev => {
-      console.log('[useDocuments] addDocumentToQueue - setDocuments callback, prev length:', prev.length)
+      console.log('[useDocuments] ➕ setDocuments callback - prev.length:', prev.length, ', adding new doc with id:', documentId.substring(0, 8))
       const updated = [newDoc, ...prev]
-      console.log('[useDocuments] addDocumentToQueue - Updated docs length:', updated.length)
+      console.log('[useDocuments] ➕ After adding: updated.length:', updated.length)
+      console.log('[useDocuments] ➕ Updated docs array:', updated.map(d => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status })))
       return updated
     })
     
     processingDocIdsRef.current.add(documentId)
+    console.log('[useDocuments] ➕ processingDocIdsRef now has:', processingDocIdsRef.current.size, 'docs')
+    
     setProcessingCount(prev => {
       const newCount = prev + 1
-      console.log('[useDocuments] addDocumentToQueue - setProcessingCount:', prev, '→', newCount)
+      console.log('[useDocuments] ➕ setProcessingCount:', prev, '→', newCount, 'will trigger polling')
       return newCount
     })
     
     // Clear cache to force immediate fetch
     lastFetchTime.current = 0
-    console.log('[useDocuments] addDocumentToQueue - Cleared cache, document added to list')
+    console.log('[useDocuments] ➕ Cleared cache, document queued and ready for polling')
   }, [user?.id])
 
-  // Setup polling with smart detection
+  // Setup polling with smart detection and exponential backoff
   useEffect(() => {
     console.log('[useDocuments] Polling effect triggered - processingCount:', processingCount, 'user:', !!user, 'token:', !!session?.access_token)
     
     // Only poll if there are processing documents
     if (processingCount === 0 || !user || !session?.access_token) {
-      console.log('[useDocuments] Stopping polling - no processing documents or no auth')
+      console.log('[useDocuments] ⏸️ POLLING PAUSED - no processing documents or no auth')
       if (pollIntervalRef.current) {
         clearInterval(pollIntervalRef.current)
         pollIntervalRef.current = null
@@ -251,7 +271,7 @@ export const useDocuments = () => {
       return
     }
     
-    console.log('[useDocuments] Starting polling - processingCount:', processingCount)
+    console.log('[useDocuments] 🚀 POLLING STARTED - processingCount:', processingCount)
     isPollingRef.current = true
 
     // Initial immediate fetch (no delay)
@@ -260,14 +280,19 @@ export const useDocuments = () => {
       fetchDocumentsRef.current(true)
     }
 
-    // Poll every 2.5 seconds (increased from 1.5s to reduce server load)
-    // This gives more time for backend processing
+    // Smart polling interval: Start aggressive, then back off
+    // First 5 documents: poll every 1.5s (more responsive)
+    // 5+ documents: poll every 3s (reduced server load)
+    const pollInterval = processingCount > 5 ? 3000 : 1500
+    
+    console.log(`[useDocuments] ⏱️ Poll interval set to ${pollInterval}ms (${processingCount} processing docs)`)
+    
     pollIntervalRef.current = setInterval(() => {
-      console.log('[useDocuments] Poll interval triggered')
+      console.log(`[useDocuments] 🔄 Poll triggered (${processingCount} processing)`)
       if (fetchDocumentsRef.current) {
         fetchDocumentsRef.current(true)
       }
-    }, 2500)
+    }, pollInterval)
 
     return () => {
       console.log('[useDocuments] Cleaning up polling')

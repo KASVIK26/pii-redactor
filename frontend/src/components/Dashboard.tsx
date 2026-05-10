@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react'
 
 export default function Dashboard() {
   const { user, signOut } = useAuth()
-  const { documents, addDocumentToQueue } = useDocuments()
+  const { documents, addDocumentToQueue, deleteDocument, refreshDocuments, initialLoadComplete, error, loading } = useDocuments()
   const [metricsKey, setMetricsKey] = useState(0)
 
   // Always compute from documents array - simple and reliable
@@ -22,9 +22,10 @@ export default function Dashboard() {
 
   // Watch for document changes and trigger re-render
   useEffect(() => {
-    console.log('[Dashboard] Documents changed - triggering metrics update')
-    console.log('[Dashboard] RENDER - docs:', totalDocuments, 'entities:', totalEntities)
-    console.log('[Dashboard] Documents array:', documents.map(d => ({ id: d.id, name: d.original_filename, entities: d.metadata?.entities?.length || 0 })))
+    console.log('[Dashboard] 📊 RENDER - documents array changed')
+    console.log('[Dashboard] Documents in state:', documents.length)
+    console.log('[Dashboard] Documents:', documents.map(d => ({ id: d.id.substring(0, 8), name: d.original_filename, status: d.status, entities: d.metadata?.entities?.length || 0 })))
+    console.log('[Dashboard] METRICS - totalDocuments:', totalDocuments, 'totalEntities:', totalEntities)
     // Trigger state update to force re-render with new metrics
     setMetricsKey(prev => prev + 1)
   }, [documents, totalDocuments, totalEntities])
@@ -67,9 +68,10 @@ export default function Dashboard() {
           {/* Upload Section */}
           <div className="lg:col-span-2">
             <FileUpload onUploadComplete={(fileId, filename, fileSize, fileType) => {
-              console.log('File uploaded:', fileId)
+              console.log('[Dashboard] ✅ onUploadComplete callback - fileId:', fileId.substring(0, 8), ', filename:', filename)
               // Add document to queue immediately for real-time tracking
               addDocumentToQueue(fileId, filename, fileSize, fileType)
+              console.log('[Dashboard] ✅ Called addDocumentToQueue')
             }} />
           </div>
 
@@ -115,7 +117,13 @@ export default function Dashboard() {
 
         {/* Recent Documents Section */}
         <div className="mt-8">
-          <RecentDocuments />
+          <RecentDocuments 
+            documents={documents}
+            deleteDocument={deleteDocument}
+            refreshDocuments={refreshDocuments}
+            initialLoadComplete={initialLoadComplete}
+            error={error}
+          />
         </div>
       </main>
     </div>

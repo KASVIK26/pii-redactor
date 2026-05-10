@@ -70,7 +70,7 @@ export default function EditorPage() {
   if (loading) {
     return (
       <div className="fixed inset-0 bg-black flex items-center justify-center z-50">
-        <div className="text-center">
+        <div className="flex flex-col items-center justify-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-400 mb-4"></div>
           <p className="text-white">Loading editor...</p>
         </div>

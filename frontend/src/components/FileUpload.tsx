@@ -88,16 +88,32 @@ export function FileUpload({ onUploadComplete }: FileUploadProps) {
 
       const data = await response.json();
 
+      console.log('[FileUpload] 📥 Backend upload response received:', {
+        document_id: data.document_id,
+        filename: data.filename,
+        file_size: data.file_size,
+        file_type: data.file_type,
+        status: data.status
+      })
+
       setFiles(prev => prev.map(f =>
         f.id === uploadFile.id ? { ...f, status: 'uploaded', progress: 100 } : f
       ));
 
       if (onUploadComplete && data.document_id) {
-        const fileType = uploadFile.file.type.split('/').pop() || 'unknown'
+        // Use file_type from backend response if available, otherwise calculate
+        const fileType = data.file_type || uploadFile.file.type.split('/').pop() || 'unknown'
+        console.log('[FileUpload] 📥 Calling onUploadComplete callback with:', {
+          document_id: data.document_id,
+          filename: data.filename,
+          file_size: data.file_size,
+          file_type: fileType,
+          status: data.status
+        })
         onUploadComplete(
           data.document_id, 
-          uploadFile.file.name, 
-          uploadFile.file.size,
+          data.filename, 
+          data.file_size,
           fileType
         );
       }

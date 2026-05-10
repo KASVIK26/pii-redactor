@@ -62,7 +62,13 @@ class DocumentMetadata(BaseModel):
 class DocumentUploadResponse(BaseModel):
     document_id: str
     filename: str
+    file_size: int
+    file_type: str
+    status: str
     message: str
+    upload_date: str
+    created_at: str
+    updated_at: str
 
 class BoundingBoxModel(BaseModel):
     x: float
@@ -120,13 +126,35 @@ async def upload_document(
     logger = logging.getLogger(__name__)
     
     start_time = time.time()
-    logger.info(f"Upload started for file: {file.filename}")
+    logger.info(f"[UPLOAD] Upload started for file: {file.filename}, user_id: {current_user.id}")
+    
+    # CRITICAL: Ensure user_profiles entry exists (foreign key constraint)
+    try:
+        supabase = get_supabase_client()
+        logger.info(f"[UPLOAD] Checking if user exists in user_profiles: {current_user.id}")
+        
+        # Check if user exists in user_profiles
+        user_check = supabase.table("user_profiles").select("id").eq("id", current_user.id).execute()
+        
+        if not user_check.data:
+            # User doesn't exist - create entry
+            logger.warning(f"[UPLOAD] User {current_user.id} not in user_profiles, creating entry")
+            user_create = supabase.table("user_profiles").insert({
+                "id": current_user.id,
+                "email": current_user.email or "unknown@example.com"
+            }).execute()
+            logger.info(f"[UPLOAD] User profile created for {current_user.id}")
+        else:
+            logger.info(f"[UPLOAD] User profile already exists for {current_user.id}")
+    except Exception as e:
+        logger.error(f"[UPLOAD] Error ensuring user_profiles entry: {str(e)}", exc_info=True)
+        # Don't fail the upload, continue and see if the insert works
     
     # Validate file
     read_start = time.time()
     content = await file.read()
     read_time = time.time() - read_start
-    logger.info(f"File read: {len(content)} bytes in {read_time:.2f}s")
+    logger.info(f"[UPLOAD] File read: {len(content)} bytes in {read_time:.2f}s")
     
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
@@ -158,6 +186,8 @@ async def upload_document(
         
         # Save metadata to database
         db_start = time.time()
+        logger.info(f"[UPLOAD] Inserting document to DB - document_id: {document_id}, user_id: {current_user.id}")
+        
         db_response = supabase.table("documents").insert({
             "id": document_id,
             "user_id": current_user.id,
@@ -170,12 +200,19 @@ async def upload_document(
             "status": "queued"
         }).execute()
         db_time = time.time() - db_start
-        logger.info(f"DB insert: {db_time:.2f}s")
+        logger.info(f"[UPLOAD] DB insert: {db_time:.2f}s - response_data: {db_response.data}")
+        
+        if not db_response.data:
+            logger.error(f"[UPLOAD] DB insert failed - no data in response. Response: {db_response}")
+        
+        if hasattr(db_response, 'error') and db_response.error:
+            logger.error(f"[UPLOAD] DB insert error: {db_response.error}")
         
         if not db_response.data or (hasattr(db_response, 'error') and db_response.error):
             # Clean up storage if DB insert fails
             supabase.storage.from_("documents").remove([storage_path])
             error_msg = db_response.error if hasattr(db_response, 'error') else "Unknown database error"
+            logger.error(f"[UPLOAD] DB insert failed, cleaning up storage: {error_msg}")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Failed to save document metadata: {error_msg}"
@@ -193,10 +230,18 @@ async def upload_document(
         total_time = time.time() - start_time
         logger.info(f"Upload complete in {total_time:.2f}s - returning response")
         
+        # Return immediate response with full document metadata
+        now_iso = datetime.utcnow().isoformat()
         return DocumentUploadResponse(
             document_id=document_id,
             filename=file.filename,
-            message="File uploaded and queued for processing"
+            file_size=len(content),
+            file_type=file_extension[1:] if file_extension else "unknown",
+            status="queued",
+            message="File uploaded and queued for processing",
+            upload_date=now_iso,
+            created_at=now_iso,
+            updated_at=now_iso
         )
     except HTTPException:
         raise
@@ -545,12 +590,26 @@ def process_document_task(document_id: str, storage_path: str, mime_type: str):
 @router.get("/", response_model=List[DocumentMetadata])
 async def list_documents(current_user = Depends(get_current_user)):
     """List all documents for the authenticated user"""
+    import logging
+    logger = logging.getLogger(__name__)
     
     try:
         supabase = get_supabase_client()
+        
+        # Filter by user_id in query (explicitly, since RLS uses auth.uid())
+        # With service role key, RLS policies don't apply, but we filter anyway for security
         response = supabase.table("documents").select("*").eq("user_id", current_user.id).execute()
-        return response.data
+        
+        if not response.data:
+            return []
+        
+        # Ensure we only return this user's documents
+        user_docs = [doc for doc in response.data if doc.get('user_id') == current_user.id]
+        logger.info(f"[LIST] Found {len(user_docs)} documents for user {current_user.id}")
+        return user_docs
+        
     except Exception as e:
+        logger.error(f"[LIST] Error fetching documents for user {current_user.id}: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch documents: {str(e)}"
@@ -807,20 +866,46 @@ async def delete_document(
         
         document = doc_response.data[0]
         
-        # Delete both original and redacted files from storage
+        # Build list of files to delete (do this before removing DB row so we can pass paths to background worker)
         files_to_delete = [document["storage_path"]]
-        
         # Also delete redacted file if it exists
         redacted_path = document.get("metadata", {}).get("redacted_storage_path")
         if redacted_path:
             files_to_delete.append(redacted_path)
-        
-        supabase.storage.from_("documents").remove(files_to_delete)
-        
-        # Delete from database
-        supabase.table("documents").delete().eq("id", document_id).eq("user_id", current_user.id).execute()
-        
-        print(f"[DEBUG] Document {document_id} deleted successfully (original + redacted)")
+
+        # Delete from database first to provide a fast response to the client.
+        # Removing the DB row is generally quicker than storage operations, but
+        # deleting a document with many child rows can still be slow. Measure time
+        # and log it for future improvements.
+        import time
+        db_start = time.time()
+        db_result = supabase.table("documents").delete().eq("id", document_id).eq("user_id", current_user.id).execute()
+        db_time = time.time() - db_start
+        print(f"[DEBUG] DB delete time for {document_id}: {db_time:.2f}s")
+
+        # Start background thread to remove files from storage (don't block response)
+        def _delete_files_from_storage(paths: list):
+            try:
+                sb = get_supabase_client()
+                # Guard against empty list
+                to_remove = [p for p in paths if p]
+                if not to_remove:
+                    return
+                try:
+                    sb.storage.from_("documents").remove(to_remove)
+                except Exception as storage_err:
+                    # Log and ignore; files can be cleaned up later by maintenance job
+                    import logging
+                    logging.getLogger(__name__).warning(f"Storage cleanup failed for {paths}: {storage_err}")
+            except Exception:
+                # Ensure background thread does not crash loudly
+                pass
+
+        import threading
+        cleanup_thread = threading.Thread(target=_delete_files_from_storage, args=(files_to_delete,), daemon=True)
+        cleanup_thread.start()
+
+        print(f"[DEBUG] Document {document_id} deleted from DB, storage cleanup scheduled")
         return {"message": "Document deleted successfully"}
     except HTTPException:
         raise

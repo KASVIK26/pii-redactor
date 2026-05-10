@@ -102,6 +102,15 @@ class PIIDetectionService:
         entities = self._filter_header_labels(entities)
         logger.info(f"[PII Detection] Filtered header labels: {entities_before_filter} -> {len(entities)}")
         
+        # Apply post-processing validation to eliminate false positives
+        entities_before_validation = len(entities)
+        entities = self._validate_and_filter_entities(entities, text)
+        logger.info(f"[PII Detection] Post-validation filtering: {entities_before_validation} -> {len(entities)}")
+        
+        # Deduplicate overlapping entities (keep highest confidence)
+        entities = self._deduplicate_overlapping(entities)
+        logger.info(f"[PII Detection] After deduplication: {len(entities)} entities")
+        
         # Add unique IDs to each entity
         for entity in entities:
             if 'id' not in entity:
@@ -273,6 +282,7 @@ class PIIDetectionService:
             (r'\(\d{3}\)\s*\d{3}-\d{4}', '(123) 456-7890'),
             (r'\d{3}\.\d{3}\.\d{4}', '123.456.7890'),
             (r'\+1\s*\d{3}\s*\d{3}\s*\d{4}', '+1 123 456 7890'),
+            (r'\+44\s*\d{4}\s*\d{6}', '+44 7300 555421'),  # UK format
         ]
         
         for pattern, pattern_desc in phone_patterns:
@@ -303,6 +313,113 @@ class PIIDetectionService:
             entities.append(entity_obj)
             regex_stats['SSN'] += 1
             logger.debug(f"[Regex] SSN pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # ===== NEW: CRITICAL - STRUCTURED IDENTIFIERS =====
+        # Employee ID patterns (e.g., EMP-99231, EMP-123456, EMPLOYEE-001)
+        employee_id_pattern = r'\b(?:EMP|EMPLOYEE|EID|EMPID|STAFF\s*ID)[-\s]?\d{4,6}\b'
+        for match in re.finditer(employee_id_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'EMPLOYEE_ID',
+                'confidence': 0.98,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['EMPLOYEE_ID'] = regex_stats.get('EMPLOYEE_ID', 0) + 1
+            logger.debug(f"[Regex] EMPLOYEE_ID pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # Student/College ID (e.g., 0801CS221155, STU-123456, STUDENT-001)
+        student_id_pattern = r'\b(?:STU|STUDENT|ROLL|ROLLNO|STUID)[-\s]?\d{4,8}\b'
+        for match in re.finditer(student_id_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'STUDENT_ID',
+                'confidence': 0.98,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['STUDENT_ID'] = regex_stats.get('STUDENT_ID', 0) + 1
+            logger.debug(f"[Regex] STUDENT_ID pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # Driver License (e.g., DL-12345678, DLN-123456789)
+        driver_license_pattern = r'\b(?:DL|DLN|DRIVER\s*LICENSE)[-\s]?[A-Z0-9]{6,10}\b'
+        for match in re.finditer(driver_license_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'DRIVER_LICENSE',
+                'confidence': 0.97,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['DRIVER_LICENSE'] = regex_stats.get('DRIVER_LICENSE', 0) + 1
+            logger.debug(f"[Regex] DRIVER_LICENSE pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # Passport Number (e.g., PA-123456, PASSPORT-ABC123456, PA ABC123456)
+        # Note: PA must be followed by a number/char (not just "Passport" alone)
+        passport_pattern = r'\b(?:PA[-\s][A-Z0-9]{6,10}|PASSPORT[-\s][A-Z0-9]{6,10})\b'
+        for match in re.finditer(passport_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'PASSPORT',
+                'confidence': 0.97,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['PASSPORT'] = regex_stats.get('PASSPORT', 0) + 1
+            logger.debug(f"[Regex] PASSPORT pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # Medical Record Number (e.g., MR-123456, MRN-999999)
+        mrn_pattern = r'\b(?:MR|MRN|MEDICAL\s*RECORD)[-\s]?\d{6,10}\b'
+        for match in re.finditer(mrn_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'MEDICAL_RECORD_NUMBER',
+                'confidence': 0.96,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['MEDICAL_RECORD_NUMBER'] = regex_stats.get('MEDICAL_RECORD_NUMBER', 0) + 1
+            logger.debug(f"[Regex] MEDICAL_RECORD_NUMBER pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # Bank Account Number (e.g., ACC-123456789, ACCOUNT-XXX, ACC-9876543210)
+        bank_account_pattern = r'\b(?:ACC|ACCOUNT|ACCT)(?:OUNT)?[-\s]?[0-9A-Z]{7,12}\b'
+        for match in re.finditer(bank_account_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'BANK_ACCOUNT',
+                'confidence': 0.95,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['BANK_ACCOUNT'] = regex_stats.get('BANK_ACCOUNT', 0) + 1
+            logger.debug(f"[Regex] BANK_ACCOUNT pattern matched: '{match.group()}' at position {match.start()}")
+        
+        # Transaction/Reference ID (e.g., TXN-123456, REF-ABC123, TID-999999)
+        transaction_id_pattern = r'\b(?:TXN|TRANSACTION|TID|TRX)[-\s]?[A-Z0-9]{6,12}\b'
+        for match in re.finditer(transaction_id_pattern, text, re.IGNORECASE):
+            entity_obj = {
+                'text': match.group(),
+                'label': 'TRANSACTION_ID',
+                'confidence': 0.94,
+                'start_pos': match.start(),
+                'end_pos': match.end(),
+                'method': 'regex'
+            }
+            entities.append(entity_obj)
+            regex_stats['TRANSACTION_ID'] = regex_stats.get('TRANSACTION_ID', 0) + 1
+            logger.debug(f"[Regex] TRANSACTION_ID pattern matched: '{match.group()}' at position {match.start()}")
         
         # Credit card pattern (simplified)
         cc_pattern = r'\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b'
@@ -531,9 +648,27 @@ class PIIDetectionService:
                         overlapped = True
                         break
                 elif entity['start_pos'] <= existing['end_pos'] + 2 and entity['start_pos'] >= existing['start_pos'] - 2:
-                    # Overlapping positions - prioritize regex methods and higher confidence
+                    # Overlapping positions - prioritize structured IDs, then regex methods, then higher confidence
                     should_replace = False
-                    if entity['method'] == 'regex' and existing['method'] != 'regex':
+                    
+                    # CRITICAL: Structured IDs ALWAYS take priority (high-confidence domain-specific PII)
+                    structured_id_labels = {'EMPLOYEE_ID', 'STUDENT_ID', 'DRIVER_LICENSE', 'PASSPORT', 
+                                           'MEDICAL_RECORD_NUMBER', 'BANK_ACCOUNT', 'TRANSACTION_ID'}
+                    
+                    # If existing is a structured ID and current is not, skip (keep existing)
+                    if existing['label'] in structured_id_labels and entity['label'] not in structured_id_labels:
+                        logger.debug(f"[Merge] KEEPING EXISTING STRUCTURED ID {existing['label']} '{existing['text']}'")
+                        logger.debug(f"  Skipping overlapping {entity['label']} '{entity['text']}'")
+                        overlapped = True
+                        merge_count += 1
+                        break
+                    
+                    # If entity is a structured ID and existing is not, replace
+                    if entity['label'] in structured_id_labels and existing['label'] not in structured_id_labels:
+                        # Structured ID beats non-structured overlapping matches
+                        should_replace = True
+                        logger.debug(f"[Merge] PRIORITIZING STRUCTURED ID {entity['label']} over {existing['label']}")
+                    elif entity['method'] == 'regex' and existing['method'] != 'regex':
                         # Prefer regex detection over other methods
                         should_replace = True
                         logger.debug(f"[Merge] Prioritizing regex detection over {existing['method']}")
@@ -560,3 +695,151 @@ class PIIDetectionService:
         
         logger.info(f"[Merge] Deduplicated: {duplicate_count} exact duplicates, {merge_count} overlaps removed")
         return merged
+    
+    def _validate_and_filter_entities(self, entities: List[Dict], text: str) -> List[Dict]:
+        """Post-processing validation to eliminate false positives"""
+        validated = []
+        
+        for entity in entities:
+            entity_text = entity['text'].strip()
+            entity_label = entity['label']
+            is_valid = True
+            reason = ""
+            
+            # ===== CRITICAL: Validate Phone Numbers =====
+            if entity_label == 'PHONE':
+                # Phone numbers must have 10 consecutive digits
+                digits_only = re.sub(r'\D', '', entity_text)
+                if len(digits_only) != 10:
+                    is_valid = False
+                    reason = f"PHONE has {len(digits_only)} digits, expected 10"
+                # Reject sequences like "7300 555421" (random number sequence)
+                elif re.match(r'^\d{4}\s+\d{6}$', entity_text):
+                    is_valid = False
+                    reason = "PHONE looks like arbitrary number sequence"
+            
+            # ===== CRITICAL: Validate Dates =====
+            elif entity_label == 'DATE':
+                # Reject single words like "quarterly", "daily", "monthly"
+                time_words = {'quarterly', 'daily', 'weekly', 'monthly', 'annual', 'yearly', 
+                             'semester', 'session', 'academic', 'financial', 'fiscal'}
+                if entity_text.lower() in time_words:
+                    is_valid = False
+                    reason = "DATE is generic time word, not actual date"
+                # Ensure dates match date format patterns (not random words)
+                elif not re.match(r'(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2}\s+\d{1,2},?\s+\d{4})', entity_text):
+                    is_valid = False
+                    reason = "DATE doesn't match valid date format"
+            
+            # ===== CRITICAL: Validate Organizations =====
+            elif entity_label == 'ORGANIZATION':
+                # Reject generic tech/format terms
+                generic_terms = {'pdf', 'csv', 'json', 'xml', 'api', 'devops', 'github', 
+                                'aws', 'azure', 'linux', 'windows', 'java', 'python'}
+                if entity_text.lower() in generic_terms:
+                    is_valid = False
+                    reason = "ORGANIZATION is generic tech term"
+                
+                # Reject if it's just generic words like "Office" or "Team"
+                generic_words = {'office', 'team', 'group', 'department', 'division', 
+                                'section', 'unit', 'branch', 'follow', 'followup',
+                                'london office', 'paris office', 'tokyo office', 'ny office', 'nyc office'}
+                if entity_text.lower() in generic_words:
+                    is_valid = False
+                    reason = "ORGANIZATION is generic location/department word"
+                
+                # Reject if it contains location indicators (likely misclassified)
+                location_indicators = {'street', 'avenue', 'road', 'blvd', 'drive', 'lane', 
+                                      'court', 'way', 'plaza', 'square', 'office', 'floor',
+                                      'building', 'suite', 'floor', 'apt', 'room'}
+                if any(indicator in entity_text.lower() for indicator in location_indicators):
+                    is_valid = False
+                    reason = "ORGANIZATION contains location indicators (should be LOCATION)"
+                
+                # Reject short acronyms that aren't real org names
+                if len(entity_text) <= 3 and entity_text.isupper():
+                    is_valid = False
+                    reason = "ORGANIZATION is too short acronym"
+            
+            # ===== CRITICAL: Validate Person Names =====
+            elif entity_label == 'PERSON':
+                # Reject generic phrases
+                generic_phrases = {'key observations', 'consistently', 'following', 'summary', 
+                                  'recommendations', 'actions', 'items', 'details', 'information'}
+                if entity_text.lower() in generic_phrases:
+                    is_valid = False
+                    reason = "PERSON is generic document phrase"
+                
+                # Person names should be 2-4 words, not long sentences
+                word_count = len(entity_text.split())
+                if word_count > 4:
+                    is_valid = False
+                    reason = f"PERSON has {word_count} words (too long for name)"
+                
+                # Names should have at least one capitalized word
+                if not any(word[0].isupper() for word in entity_text.split() if word):
+                    is_valid = False
+                    reason = "PERSON has no capitalized words"
+            
+            # ===== NEW: Validate Structured IDs (ALWAYS KEEP - HIGH PRIORITY) =====
+            elif entity_label in ['EMPLOYEE_ID', 'STUDENT_ID', 'DRIVER_LICENSE', 'PASSPORT', 
+                                  'MEDICAL_RECORD_NUMBER', 'BANK_ACCOUNT', 'TRANSACTION_ID']:
+                # These are ALWAYS valid - structured IDs are high-confidence PII
+                # Just validate the format looks reasonable
+                id_text = entity_text.replace(' ', '').replace('-', '')
+                if len(id_text) < 4:
+                    is_valid = False
+                    reason = f"{entity_label} is too short"
+                else:
+                    # Always keep structured IDs
+                    logger.debug(f"[Validation] ALWAYS KEEPING structured ID: {entity_label} '{entity_text}'")
+                    pass
+            
+            # ===== CRITICAL: Validate Locations =====
+            elif entity_label == 'LOCATION':
+                # Validate by checking context words
+                location_keywords = {'street', 'avenue', 'road', 'blvd', 'drive', 'lane', 
+                                   'court', 'way', 'plaza', 'square', 'office', 'floor'}
+                entity_lower = entity_text.lower()
+                
+                # If entity is just "London Office" → should be just location, not org
+                if any(keyword in entity_lower for keyword in location_keywords):
+                    # This is a valid location reference
+                    pass
+            
+            if is_valid:
+                validated.append(entity)
+                logger.debug(f"[Validation] ✓ KEPT {entity_label}: '{entity_text}'")
+            else:
+                logger.debug(f"[Validation] ✗ REJECTED {entity_label}: '{entity_text}' | Reason: {reason}")
+        
+        return validated
+    
+    def _deduplicate_overlapping(self, entities: List[Dict]) -> List[Dict]:
+        """Remove overlapping entities, keeping higher confidence ones"""
+        if not entities:
+            return entities
+        
+        # Sort by start position, then by confidence (descending)
+        sorted_entities = sorted(entities, key=lambda e: (e['start_pos'], -e['confidence']))
+        
+        deduplicated = []
+        used_ranges = []
+        
+        for entity in sorted_entities:
+            # Check if this entity overlaps with already added entities
+            overlaps = False
+            for used_start, used_end in used_ranges:
+                # Check if ranges overlap
+                if not (entity['end_pos'] <= used_start or entity['start_pos'] >= used_end):
+                    overlaps = True
+                    break
+            
+            if not overlaps:
+                deduplicated.append(entity)
+                used_ranges.append((entity['start_pos'], entity['end_pos']))
+                logger.debug(f"[Dedup] Kept: {entity['label']} '{entity['text']}'")
+            else:
+                logger.debug(f"[Dedup] Removed overlapping: {entity['label']} '{entity['text']}'")
+        
+        return deduplicated

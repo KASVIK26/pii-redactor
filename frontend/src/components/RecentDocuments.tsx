@@ -12,32 +12,8 @@ import { DocumentProcessingStatus } from './DocumentProcessingStatus'
 import EntityReview from './EntityReview'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 
-interface Document {
-  id: string
-  filename: string
-  original_filename: string
-  file_size: number
-  file_type: string
-  status: string
-  upload_date: string
-  processed_date?: string
-  updated_at: string
-  file_url: string
-  processed_file_url?: string
-  metadata?: {
-    error?: string
-    stage?: string
-    processing_time?: number
-    stages?: {
-      [stage: string]: {
-        status: string
-        completed_at?: string
-        error?: string
-        processing_time?: number
-      }
-    }
-  }
-}
+// Use any to avoid type conflicts between different Document definitions
+type DocumentType = any
 
 const getStatusIcon = (status: string) => {
   switch (status) {
@@ -77,8 +53,27 @@ const formatFileSize = (bytes: number) => {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
 }
 
-export function RecentDocuments() {
-  const { documents, loading: initialLoading, initialLoadComplete, error, deleteDocument, refreshDocuments } = useDocuments()
+export function RecentDocuments({ 
+  documents: passedDocuments,
+  deleteDocument: passedDelete,
+  refreshDocuments: passedRefresh,
+  initialLoadComplete: passedInitialLoadComplete,
+  error: passedError
+}: {
+  documents?: DocumentType[]
+  deleteDocument?: (id: string) => Promise<boolean>
+  refreshDocuments?: () => void
+  initialLoadComplete?: boolean
+  error?: string | null
+} = {}) {
+  // Use passed props or fetch from hook if not provided (backward compatibility)
+  const hookData = useDocuments()
+  const documents = passedDocuments ?? hookData.documents
+  const deleteDocument = passedDelete ?? hookData.deleteDocument
+  const refreshDocuments = passedRefresh ?? hookData.refreshDocuments
+  const initialLoadComplete = passedInitialLoadComplete ?? hookData.initialLoadComplete
+  const error = passedError ?? hookData.error
+  
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
@@ -90,9 +85,9 @@ export function RecentDocuments() {
 
   // Log when documents change with detailed info
   useEffect(() => {
-    console.log('[RecentDocuments] RENDER - documents changed:', documents.length)
+    console.log('[RecentDocuments] 📋 RENDER - documents array changed to:', documents.length)
     documents.forEach((doc, idx) => {
-      console.log(`  [${idx}] ${doc.original_filename} - status: ${doc.status}, id: ${doc.id.substring(0, 8)}...`)
+      console.log(`  [${idx}] ID: ${doc.id.substring(0, 8)}... | Name: ${doc.original_filename} | Status: ${doc.status}`)
     })
   }, [documents])
 
