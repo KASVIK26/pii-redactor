@@ -3,6 +3,8 @@ backend/backend/logs/
 backend/__pycache__/
 backend/venv/
 backend/.venv/
+backend/.venv311/
+
 *.pyc
 
 # Node.js
